@@ -442,6 +442,24 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("[Learn more about Trend Stitching](https://www.chris-green.net/post/trends-stitcher)")
 
+def clean_stitched_columns(df):
+    if df.columns.is_unique:
+        return df
+    # Old session data can contain duplicate copies of the same brand.
+    result = df.loc[:, ~df.columns.duplicated()].copy()
+    for name in df.columns[df.columns.duplicated()].unique():
+        copies = df.loc[:, df.columns == name]
+        if name == "date" or not all(copies.iloc[:, 0].equals(copies.iloc[:, i]) for i in range(1, copies.shape[1])):
+            raise ValueError(f"Conflicting duplicate column: {name}. Reload the stitched data.")
+    return result
+
+
+def term_maximum(df, term):
+    values = pd.to_numeric(df[term], errors="coerce")
+    value = values.max()
+    return float(value) if pd.notna(value) else float("nan")
+
+
 def filter_date_range(df_scaled: pd.DataFrame, start_date, end_date) -> pd.DataFrame:
     df = df_scaled.copy()
     df["date"] = pd.to_datetime(df["date"])
@@ -1076,6 +1094,8 @@ if run:
                     ) = result
                     raw_responses = []
 
+                df_scaled = clean_stitched_columns(df_scaled)
+
                 # Ensure progress shows completion
                 try:
                     progress_bar.progress(100)
@@ -1153,15 +1173,16 @@ if run:
                     st.write("**Data Quality Summary:**")
                     st.write(f"- Total terms requested: {len(terms)}")
                     st.write(f"- Terms with data: {sum(1 for term in terms if term in df_scaled.columns)}")
-                    st.write(f"- Terms with non-zero data: {sum(1 for term in terms if term in df_scaled.columns and df_scaled[term].max() > 0)}")
+                    st.write(f"- Terms with non-zero data: {sum(1 for term in terms if term in df_scaled.columns and term_maximum(df_scaled, term) > 0)}")
                     
                     # Show magnitude differences and scaling analysis
                     st.write("**Magnitude Analysis (Before Scaling):**")
                     term_max_values = {}
                     for term in terms:
                         if term in df_scaled.columns:
-                            max_val = df_scaled[term].max()
-                            term_max_values[term] = max_val
+                            max_val = term_maximum(df_scaled, term)
+                            if np.isfinite(max_val):
+                                term_max_values[term] = max_val
                             st.write(f"  {term}: max value = {max_val:.2f}")
                     
                     if term_max_values:
@@ -1221,7 +1242,7 @@ if run:
                     for term in terms:
                         if term in scales.index:
                             scale_factor = scales[term]
-                            original_max = df_scaled[term].max() if term in df_scaled.columns else 0
+                            original_max = term_maximum(df_scaled, term) if term in df_scaled.columns else 0
                             scaled_max = original_max * scale_factor
                             st.write(f"  {term}:")
                             st.write(f"    - Original max: {original_max:.2f}")
@@ -1272,6 +1293,16 @@ if run:
         ratio_samples = st.session_state.ratio_samples
         raw_responses = st.session_state.raw_responses
 
+    # Repair duplicate columns from older cached sessions before charting.
+    try:
+        df_scaled = clean_stitched_columns(df_scaled)
+    except ValueError as exc:
+        st.session_state.data_loaded = False
+        st.error(str(exc))
+        st.stop()
+    terms = list(dict.fromkeys(terms))
+    st.session_state.df_scaled = df_scaled
+    st.session_state.terms = terms
     # Apply filters to the data
     df_scaled = cached_filter_date_range(df_scaled, start_date, end_date)
     
@@ -1355,8 +1386,9 @@ if run:
         term_max_values = {}
         for term in terms:
             if term in df_scaled.columns:
-                max_val = df_scaled[term].max()
-                term_max_values[term] = max_val
+                max_val = term_maximum(df_scaled, term)
+                if np.isfinite(max_val):
+                    term_max_values[term] = max_val
         
         if term_max_values:
             max_term = max(term_max_values, key=term_max_values.get)
@@ -1669,7 +1701,7 @@ if run:
         original_max_values = {}
         for term in terms:
             if term in df_scaled.columns:
-                original_max_values[term] = df_scaled[term].max()
+                original_max_values[term] = term_maximum(df_scaled, term)
             else:
                 original_max_values[term] = 0
         
