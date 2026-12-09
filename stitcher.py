@@ -1267,6 +1267,19 @@ def stitch_terms(
             pass
 
     frames = []
+    failures = []
+    excluded = set()
+    def recover_fetch(batch):
+        for attempt in range(2):
+            try:
+                return fetcher.fetch_batch(batch)
+            except RuntimeError as exc:
+                if "Google Trends couldn't process this request" not in str(exc):
+                    raise
+                error = str(exc)
+        failures.append({"terms": ", ".join(batch), "error": error})
+        return None
+
     for i, batch in enumerate(batches, start=1):
         log("[stitch_terms] Fetching batch %d/%d: %s", i, len(batches), batch)
         if progress_callback:
@@ -1279,9 +1292,75 @@ def stitch_terms(
                 })
             except Exception:
                 pass
-        df = fetcher.fetch_batch(batch)
+        df = recover_fetch(batch)
+        if df is None:
+            valid = []
+            for term in batch:
+                single = recover_fetch([term])
+                if single is None:
+                    excluded.add(term)
+                else:
+                    valid.append(term)
+            # Bridge to a previously successful term where possible.
+            anchors = list(dict.fromkeys(t for frame in frames for t in frame["term"].unique()))
+            candidates = [valid] if valid else []
+            for anchor in reversed(anchors):
+                if anchor not in valid and anchor not in excluded:
+                    candidates.extend([[anchor, term] for term in valid])
+                    break
+            for j, candidate in enumerate(candidates):
+                recovered = recover_fetch(candidate)
+                if recovered is not None:
+                    recovered["batch_id"] = f"batch_{i}_recovery_{j}"
+                    frames.append(recovered)
+            continue
         df["batch_id"] = f"batch_{i}"
         frames.append(df)
+
+    if not frames:
+        raise RuntimeError("No valid Trends batches recovered. Check topic IDs.")
+    # Reconnect components using pairwise bridge requests.
+    def components():
+        groups = []
+        for frame in frames:
+            terms_here = set(frame.loc[frame["value"] > 0, "term"])
+            if not terms_here:
+                continue
+            touching = [g for g in groups if g & terms_here]
+            for g in touching:
+                terms_here |= g
+                groups.remove(g)
+            groups.append(terms_here)
+        return sorted(groups, key=len, reverse=True)
+
+    groups = components()
+    if failures:
+        for group in groups[1:]:
+            connected = False
+            for a in sorted(groups[0]):
+                for b in sorted(group):
+                    bridge = recover_fetch([a, b])
+                    if bridge is not None and set(bridge.loc[bridge["value"] > 0, "term"]) >= {a, b}:
+                        bridge["batch_id"] = f"bridge_{len(frames)}"
+                        frames.append(bridge)
+                        connected = True
+                        break
+                if connected:
+                    break
+        groups = components()
+        if groups:
+            keep = groups[0]
+            frames = [frame[frame["term"].isin(keep)] for frame in frames]
+        missing = sorted(set(terms) - set(t for frame in frames for t in frame["term"].unique()))
+        report = pd.DataFrame(failures)
+        logger.warning("Trends recovery: excluded or disconnected terms: %s", missing)
+        try:
+            import streamlit as st
+            st.warning("Trends batch recovery used. Missing/disconnected terms: " + (", ".join(missing) or "none"))
+            st.download_button("Download failed Trends requests", report.to_csv(index=False), "trends_failures.csv", "text/csv", key="trends_failure_report")
+        except ImportError:
+            pass
+
 
     df_long = pd.concat(frames, ignore_index=True)
     if progress_callback:
