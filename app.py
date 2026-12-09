@@ -996,7 +996,7 @@ if run:
 
 
 
-    terms = [t.strip() for t in terms_text.splitlines() if t.strip()]
+    terms = list(dict.fromkeys(t.strip() for t in terms_text.splitlines() if t.strip()))
     if len(terms) < 2:
         st.error("Enter at least two terms.")
         st.stop()
@@ -1258,8 +1258,7 @@ if run:
                     st.code(msg)
                 else:
                     st.error(f"Error during data fetching: {msg}")
-                if show_debug:
-                    st.write("Full traceback:")
+                with st.expander("Full traceback"):
                     st.code(traceback.format_exc())
                 st.stop()
     else:
