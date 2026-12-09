@@ -1227,6 +1227,7 @@ def stitch_terms(
         pivot_scores, per-term scale factors, pairwise metrics, term instability scores,
         and ratio samples for diagnostics.
     """
+    terms = list(dict.fromkeys(t.strip() for t in terms if t.strip()))
     log = logger.info if verbose else logger.debug
     logger.debug("stitch_terms called with provider: %s", provider)
     log("[stitch_terms] Starting with %d terms", len(terms))
